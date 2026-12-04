@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Move } from 'chess.js';
-import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, Palette, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import { ChessMatch, type BotLevel, type ChessSnapshot, type PromotionPiece, type Square } from './chess-game';
+import { boardThemes, GameCustomizer, roomThemes, type BoardTheme, type MoveStyle, type RoomTheme } from './components/game-customizer';
 
 type OpponentMode = 'local' | 'bot';
 
@@ -11,6 +12,15 @@ const botLevels: { value: BotLevel; label: string; note: string }[] = [
   { value: 'club', label: 'Club', note: 'Thinks a few moves ahead' },
   { value: 'expert', label: 'Expert', note: 'The toughest opponent' },
 ];
+
+function readPreference<T extends string>(key: string, values: readonly T[], fallback: T): T {
+  try {
+    const saved = window.localStorage.getItem(key);
+    return values.includes(saved as T) ? (saved as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 const pieceGlyphs: Record<string, string> = {
   wk: '♔', wq: '♕', wr: '♖', wb: '♗', wn: '♘', wp: '♙',
@@ -52,9 +62,15 @@ function App() {
   const [botThinking, setBotThinking] = useState(false);
   const [newGamePrompt, setNewGamePrompt] = useState(false);
   const [pendingOpponent, setPendingOpponent] = useState<OpponentMode | null>(null);
+  const [customizerOpen, setCustomizerOpen] = useState(false);
+  const [boardTheme, setBoardTheme] = useState<BoardTheme>(() => readPreference('chess-club-board', boardThemes.map(theme => theme.value), 'walnut'));
+  const [roomTheme, setRoomTheme] = useState<RoomTheme>(() => readPreference('chess-club-room', roomThemes.map(theme => theme.value), 'wood'));
+  const [moveStyle, setMoveStyle] = useState<MoveStyle>(() => readPreference('chess-club-move-style', ['click', 'drag'], 'click'));
   const [notice, setNotice] = useState('');
   const boardRef = useRef<HTMLDivElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
+  const moveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const dragFromRef = useRef<Square | null>(null);
+  const dragMovesRef = useRef<Move[]>([]);
   const pieces = useMemo(() => squaresFromFen(snapshot.fen), [snapshot.fen]);
   const legalTargets = useMemo(() => new Set(legalMoves.map(move => move.to)), [legalMoves]);
   const lastMove = snapshot.lastMove;
@@ -65,63 +81,28 @@ function App() {
     setLegalMoves([]);
   }, [match]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('chess-club-board', boardTheme);
+      window.localStorage.setItem('chess-club-room', roomTheme);
+      window.localStorage.setItem('chess-club-move-style', moveStyle);
+    } catch {
+      // The choices still work for this session if browser storage is unavailable.
+    }
+  }, [boardTheme, moveStyle, roomTheme]);
+
   const playTone = useCallback(() => {
     if (!soundOn) return;
     try {
-      const audio = audioContextRef.current ?? new AudioContext();
-      audioContextRef.current = audio;
-      void audio.resume();
-      const now = audio.currentTime;
-
-      const thump = audio.createOscillator();
-      const thumpGain = audio.createGain();
-      thump.type = 'triangle';
-      thump.frequency.setValueAtTime(175, now);
-      thump.frequency.exponentialRampToValueAtTime(92, now + .085);
-      thumpGain.gain.setValueAtTime(.16, now);
-      thumpGain.gain.exponentialRampToValueAtTime(.001, now + .12);
-      thump.connect(thumpGain);
-      thumpGain.connect(audio.destination);
-      thump.start(now);
-      thump.stop(now + .13);
-
-      const tap = audio.createOscillator();
-      const tapGain = audio.createGain();
-      tap.type = 'sine';
-      tap.frequency.setValueAtTime(720, now);
-      tap.frequency.exponentialRampToValueAtTime(390, now + .025);
-      tapGain.gain.setValueAtTime(.035, now);
-      tapGain.gain.exponentialRampToValueAtTime(.001, now + .035);
-      tap.connect(tapGain);
-      tapGain.connect(audio.destination);
-      tap.start(now);
-      tap.stop(now + .04);
-
-      const noiseBuffer = audio.createBuffer(1, Math.floor(audio.sampleRate * .028), audio.sampleRate);
-      const noise = noiseBuffer.getChannelData(0);
-      noise.forEach((_, index) => {
-        noise[index] = (Math.random() * 2 - 1) * (1 - index / noise.length);
-      });
-      const texture = audio.createBufferSource();
-      const filter = audio.createBiquadFilter();
-      const textureGain = audio.createGain();
-      texture.buffer = noiseBuffer;
-      filter.type = 'lowpass';
-      filter.frequency.value = 1250;
-      textureGain.gain.setValueAtTime(.035, now);
-      textureGain.gain.exponentialRampToValueAtTime(.001, now + .03);
-      texture.connect(filter);
-      filter.connect(textureGain);
-      textureGain.connect(audio.destination);
-      texture.start(now);
+      const audio = moveAudioRef.current ?? new Audio(`${import.meta.env.BASE_URL}audio/chess-move.wav`);
+      moveAudioRef.current = audio;
+      audio.volume = 0.9;
+      audio.currentTime = 0;
+      void audio.play().catch(() => setNotice('Sound could not play. Check your browser sound settings.'));
     } catch {
       setNotice('Sound is unavailable in this browser.');
     }
   }, [soundOn]);
-
-  useEffect(() => () => {
-    if (audioContextRef.current) void audioContextRef.current.close();
-  }, []);
 
   const commitMove = useCallback((from: Square, to: Square, promoted?: PromotionPiece) => {
     const success = match.move(from, to, promoted);
@@ -140,6 +121,7 @@ function App() {
   }, [match, playTone]);
 
   const onSquareClick = (square: Square) => {
+    if (moveStyle !== 'click') return;
     if (snapshot.isGameOver || promotion || (opponentMode === 'bot' && snapshot.turn === 'b')) return;
     if (selected && legalTargets.has(square)) {
       const options = legalMoves.filter(move => move.to === square);
@@ -161,6 +143,69 @@ function App() {
       setSelected(null);
       setLegalMoves([]);
     }
+  };
+
+  const beginDrag = (square: Square, event?: ReactDragEvent<HTMLButtonElement>) => {
+    const piece = pieces[square];
+    if (
+      moveStyle !== 'drag' ||
+      snapshot.isGameOver ||
+      promotion ||
+      (opponentMode === 'bot' && snapshot.turn === 'b') ||
+      !piece ||
+      piece[0] !== snapshot.turn
+    ) {
+      event?.preventDefault();
+      return;
+    }
+
+    const moves = match.legalMovesFrom(square);
+    if (moves.length === 0) {
+      event?.preventDefault();
+      return;
+    }
+
+    dragFromRef.current = square;
+    dragMovesRef.current = moves;
+    setSelected(square);
+    setLegalMoves(moves);
+    if (event) {
+      event.dataTransfer.setData('text/plain', square);
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  };
+
+  const clearDrag = () => {
+    dragFromRef.current = null;
+    dragMovesRef.current = [];
+  };
+
+  const finishDrag = (to: Square) => {
+    const from = dragFromRef.current;
+    const moves = dragMovesRef.current.filter(move => move.to === to);
+    clearDrag();
+    if (!from || moves.length === 0) {
+      setSelected(null);
+      setLegalMoves([]);
+      return;
+    }
+
+    const promotionMove = moves.find(move => move.promotion);
+    if (promotionMove) {
+      setPromotion({ from, to, color: promotionMove.color });
+    } else {
+      commitMove(from, to);
+    }
+  };
+
+  const finishPointerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (moveStyle !== 'drag' || !dragFromRef.current) return;
+    const squareElement = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLButtonElement>('[data-square]');
+    const target = squareElement?.dataset.square as Square | undefined;
+    if (target) finishDrag(target);
+    else clearDrag();
   };
 
   const undoMove = () => {
@@ -209,17 +254,18 @@ function App() {
   };
 
   useEffect(() => {
-    if (!promotion && !newGamePrompt) return;
+    if (!promotion && !newGamePrompt && !customizerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setPromotion(null);
         setNewGamePrompt(false);
         setPendingOpponent(null);
+        setCustomizerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [promotion, newGamePrompt]);
+  }, [customizerOpen, promotion, newGamePrompt]);
 
   useEffect(() => {
     if (opponentMode !== 'bot' || snapshot.turn !== 'b' || snapshot.isGameOver || newGamePrompt) {
@@ -286,7 +332,7 @@ function App() {
   };
 
   return (
-    <div className="club-shell">
+    <div className="club-shell" data-board-theme={boardTheme} data-room-theme={roomTheme} data-move-style={moveStyle}>
       <header className="masthead">
         <div className="masthead-inner">
           <div className="brand-lockup" aria-label="Chess Club">
@@ -295,6 +341,9 @@ function App() {
           </div>
           <div className="club-edition"><span className="edition-dot" /> {opponentMode === 'bot' ? 'COMPUTER MATCH' : 'LOCAL MATCH'} <span className="edition-divider">/</span> NO CLOCK</div>
           <div className="mast-actions">
+            <button type="button" className="icon-control" onClick={() => setCustomizerOpen(true)} aria-label="Customize board, background, and move controls" data-testid="button-customize">
+              <Palette size={17} /><span className="desktop-action-label">Customize</span>
+            </button>
             <button type="button" className={`icon-control ${soundOn ? 'control-on' : ''}`} onClick={() => setSoundOn(value => !value)} aria-label={soundOn ? 'Mute move sound' : 'Enable move sound'} aria-pressed={soundOn} data-testid="toggle-sound">
               {soundOn ? <Volume2 size={17} /> : <VolumeX size={17} />}<span className="desktop-action-label">Sound</span>
             </button>
@@ -323,7 +372,7 @@ function App() {
             {playerPanel('b', true)}
             <div className="board-frame">
               <div className="rank-labels" aria-hidden="true">{rows.map(rank => <span key={rank}>{rank}</span>)}</div>
-              <div className="chess-board" role="grid" aria-label="Chessboard" ref={boardRef} tabIndex={-1} data-testid="chess-board">
+              <div className="chess-board" role="grid" aria-label="Chessboard" ref={boardRef} tabIndex={-1} data-testid="chess-board" onPointerUp={finishPointerDrag} onPointerCancel={clearDrag}>
                 {rows.flatMap((rank, rowIndex) => files.map((file, colIndex) => {
                   const square = `${file}${rank}` as Square;
                   const piece = pieces[square];
@@ -333,7 +382,7 @@ function App() {
                   const isLast = lastMove?.from === square || lastMove?.to === square;
                   const isKingInCheck = snapshot.inCheck && piece === `${snapshot.turn}k`;
                   const label = `${file}${rank}${piece ? `, ${piece[0] === 'w' ? 'white' : 'black'} ${pieceNames[piece[1]]}` : ', empty'}${isSelected ? ', selected' : ''}${target ? ', legal move' : ''}`;
-                  return <button type="button" role="gridcell" key={square} className={`board-square ${isLight ? 'light' : 'dark'}${isSelected ? ' selected' : ''}${isLast ? ' last-move' : ''}${isKingInCheck ? ' in-check' : ''}`} onClick={() => onSquareClick(square)} aria-label={label} aria-selected={isSelected} disabled={opponentMode === 'bot' && snapshot.turn === 'b'} data-testid={`square-${square}`}>
+                  return <button type="button" role="gridcell" key={square} className={`board-square ${isLight ? 'light' : 'dark'}${isSelected ? ' selected' : ''}${isLast ? ' last-move' : ''}${isKingInCheck ? ' in-check' : ''}`} onClick={() => onSquareClick(square)} onPointerDown={event => { if (event.button === 0) beginDrag(square); }} onDragStart={event => beginDrag(square, event)} onDragOver={event => { if (dragFromRef.current) event.preventDefault(); }} onDrop={event => { event.preventDefault(); finishDrag(square); }} onDragEnd={clearDrag} aria-label={label} aria-selected={isSelected} draggable={Boolean(piece && piece[0] === snapshot.turn && moveStyle === 'drag' && !(opponentMode === 'bot' && snapshot.turn === 'b'))} disabled={opponentMode === 'bot' && snapshot.turn === 'b'} data-square={square} data-testid={`square-${square}`}>
                     {piece && <span className={`piece-glyph ${piece[0] === 'w' ? 'white-piece' : 'black-piece'}`} aria-hidden="true">{pieceGlyphs[piece]}</span>}
                     {target && !piece && <span className="legal-dot" aria-hidden="true" />}
                     {target && piece && <span className="legal-capture" aria-hidden="true" />}
@@ -415,6 +464,21 @@ function App() {
           <div className="dialog-actions"><button type="button" className="dialog-cancel" onClick={cancelNewGame} data-testid="button-cancel-new-game">Keep playing</button><button type="button" className="confirm-new-game" onClick={startNewGame} data-testid="button-confirm-new-game">{pendingOpponent ? 'Start match' : 'Start fresh'} <ChevronRight size={15} /></button></div>
         </section>
       </div>}
+      {customizerOpen && <GameCustomizer
+        boardTheme={boardTheme}
+        roomTheme={roomTheme}
+        moveStyle={moveStyle}
+        onBoardThemeChange={setBoardTheme}
+        onRoomThemeChange={setRoomTheme}
+        onMoveStyleChange={setMoveStyle}
+        onReset={() => {
+          setBoardTheme('walnut');
+          setRoomTheme('wood');
+          setMoveStyle('click');
+          setNotice('Display settings restored.');
+        }}
+        onClose={() => setCustomizerOpen(false)}
+      />}
     </div>
   );
 }
