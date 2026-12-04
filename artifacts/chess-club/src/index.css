@@ -316,6 +316,10 @@
 .undo-button kbd { margin-left: auto; color: #a09a8c; font: 14px 'DM Sans', sans-serif; }
 .new-game-button { color: #f7f3e8; border-color: #45584b; background: #45584b; }
 .new-game-button:hover { border-color: #35473b; background: #35473b; }
+.resign-button { flex: 1 0 100%; color: #8d493d; border-color: #d8b8ad; background: #f6e9e3; }
+.resign-button:hover { border-color: #bd8f82; background: #f0ddd5; }
+.confirm-resign { display: inline-flex; align-items: center; gap: 8px; min-height: 35px; padding: 0 13px; border: 1px solid #985244; border-radius: 4px; color: #fff8f4; background: #985244; cursor: pointer; font-size: 11px; }
+.confirm-resign:hover { border-color: #7d4035; background: #7d4035; }
 .notation-panel { overflow: hidden; padding: 19px 0 0; }
 .notation-heading { padding: 0 20px 14px; }
 .move-count-badge { padding: 5px 8px; border: 1px solid #e4ddcf; border-radius: 3px; color: #898778; font: 10px 'DM Mono', monospace; }

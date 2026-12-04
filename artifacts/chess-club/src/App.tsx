@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Move } from 'chess.js';
-import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, Palette, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, RotateCcw, Settings2, Volume2, VolumeX, X } from 'lucide-react';
 import { ChessMatch, type BotLevel, type ChessSnapshot, type PromotionPiece, type Square } from './chess-game';
 import { boardThemes, GameCustomizer, roomThemes, type BoardTheme, type MoveStyle, type RoomTheme } from './components/game-customizer';
 
@@ -61,6 +61,7 @@ function App() {
   const [botLevel, setBotLevel] = useState<BotLevel>('casual');
   const [botThinking, setBotThinking] = useState(false);
   const [newGamePrompt, setNewGamePrompt] = useState(false);
+  const [resignPrompt, setResignPrompt] = useState(false);
   const [pendingOpponent, setPendingOpponent] = useState<OpponentMode | null>(null);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [boardTheme, setBoardTheme] = useState<BoardTheme>(() => readPreference('chess-club-board', boardThemes.map(theme => theme.value), 'walnut'));
@@ -253,22 +254,34 @@ function App() {
     setPendingOpponent(null);
   };
 
+  const confirmResignation = () => {
+    if (!match.resign('w')) return;
+    setSnapshot(match.getSnapshot());
+    setSelected(null);
+    setLegalMoves([]);
+    setPromotion(null);
+    setBotThinking(false);
+    setResignPrompt(false);
+    setNotice('You resigned. The computer wins.');
+  };
+
   useEffect(() => {
-    if (!promotion && !newGamePrompt && !customizerOpen) return;
+    if (!promotion && !newGamePrompt && !resignPrompt && !customizerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setPromotion(null);
         setNewGamePrompt(false);
+        setResignPrompt(false);
         setPendingOpponent(null);
         setCustomizerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [customizerOpen, promotion, newGamePrompt]);
+  }, [customizerOpen, promotion, newGamePrompt, resignPrompt]);
 
   useEffect(() => {
-    if (opponentMode !== 'bot' || snapshot.turn !== 'b' || snapshot.isGameOver || newGamePrompt) {
+    if (opponentMode !== 'bot' || snapshot.turn !== 'b' || snapshot.isGameOver || newGamePrompt || resignPrompt) {
       setBotThinking(false);
       return;
     }
@@ -292,7 +305,7 @@ function App() {
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [botLevel, match, newGamePrompt, opponentMode, playTone, snapshot.history.length, snapshot.isGameOver, snapshot.turn]);
+  }, [botLevel, match, newGamePrompt, opponentMode, playTone, resignPrompt, snapshot.history.length, snapshot.isGameOver, snapshot.turn]);
 
   const rows = flipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
   const files = flipped ? ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a'] : ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -341,8 +354,8 @@ function App() {
           </div>
           <div className="club-edition"><span className="edition-dot" /> {opponentMode === 'bot' ? 'COMPUTER MATCH' : 'LOCAL MATCH'} <span className="edition-divider">/</span> NO CLOCK</div>
           <div className="mast-actions">
-            <button type="button" className="icon-control" onClick={() => setCustomizerOpen(true)} aria-label="Customize board, background, and move controls" data-testid="button-customize">
-              <Palette size={17} /><span className="desktop-action-label">Customize</span>
+            <button type="button" className="icon-control" onClick={() => setCustomizerOpen(true)} aria-label="Open settings for board appearance and move controls" data-testid="button-customize">
+              <Settings2 size={17} /><span className="desktop-action-label">Settings</span>
             </button>
             <button type="button" className={`icon-control ${soundOn ? 'control-on' : ''}`} onClick={() => setSoundOn(value => !value)} aria-label={soundOn ? 'Mute move sound' : 'Enable move sound'} aria-pressed={soundOn} data-testid="toggle-sound">
               {soundOn ? <Volume2 size={17} /> : <VolumeX size={17} />}<span className="desktop-action-label">Sound</span>
@@ -424,6 +437,7 @@ function App() {
             <div className="game-actions">
               <button type="button" className="action-button undo-button" onClick={undoMove} disabled={!snapshot.canUndo} data-testid="button-undo"><RotateCcw size={15} /><span>Take back</span><kbd>↶</kbd></button>
               <button type="button" className="action-button new-game-button" onClick={() => { setPendingOpponent(null); setNewGamePrompt(true); }} data-testid="button-new-game"><span>New game</span><ChevronRight size={16} /></button>
+              {opponentMode === 'bot' && !snapshot.isGameOver && <button type="button" className="action-button resign-button" onClick={() => setResignPrompt(true)} data-testid="button-resign"><Flag size={15} /><span>Resign</span></button>}
             </div>
           </section>
 
@@ -462,6 +476,13 @@ function App() {
           <div className="dialog-emblem"><span>♞</span></div><span className="panel-kicker">{pendingOpponent ? 'A NEW KIND OF MATCH' : 'BACK TO THE BEGINNING'}</span><h2 id="new-game-title">{pendingOpponent ? pendingOpponent === 'bot' ? 'Play the computer?' : 'Play a friend?' : 'Start a new game?'}</h2>
           <p>{pendingOpponent ? 'This starts a fresh game with the selected opponent and clears the current scorecard.' : 'This will clear the current scorecard and set the pieces back in their places.'}</p>
           <div className="dialog-actions"><button type="button" className="dialog-cancel" onClick={cancelNewGame} data-testid="button-cancel-new-game">Keep playing</button><button type="button" className="confirm-new-game" onClick={startNewGame} data-testid="button-confirm-new-game">{pendingOpponent ? 'Start match' : 'Start fresh'} <ChevronRight size={15} /></button></div>
+        </section>
+      </div>}
+      {resignPrompt && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setResignPrompt(false); }}>
+        <section className="choice-dialog new-game-dialog" role="dialog" aria-modal="true" aria-labelledby="resign-title" data-testid="dialog-resign">
+          <div className="dialog-emblem"><Flag size={20} /></div><span className="panel-kicker">END THIS MATCH</span><h2 id="resign-title">Resign the game?</h2>
+          <p>The computer will be declared the winner. You can start a new game afterward.</p>
+          <div className="dialog-actions"><button type="button" className="dialog-cancel" onClick={() => setResignPrompt(false)} data-testid="button-cancel-resign">Keep playing</button><button type="button" className="confirm-resign" onClick={confirmResignation} data-testid="button-confirm-resign">Resign <Flag size={14} /></button></div>
         </section>
       </div>}
       {customizerOpen && <GameCustomizer

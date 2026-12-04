@@ -55,19 +55,23 @@ export interface ChessSnapshot {
 /** Keeps chess.js rules separate from the presentation layer. */
 export class ChessMatch {
   private game = new Chess();
+  private resignedBy: Color | null = null;
 
   getSnapshot(): ChessSnapshot {
     const history = this.game.history({ verbose: true });
     const isCheckmate = this.game.isCheckmate();
     const isStalemate = this.game.isStalemate();
     const isDraw = this.game.isDraw();
-    const isGameOver = this.game.isGameOver();
+    const isGameOver = this.game.isGameOver() || this.resignedBy !== null;
     const turn = this.game.turn();
 
     let result: ChessSnapshot["result"] = null;
     let status = turn === "w" ? "White to move" : "Black to move";
 
-    if (isCheckmate) {
+    if (this.resignedBy) {
+      result = this.resignedBy === "w" ? "black" : "white";
+      status = `${this.resignedBy === "w" ? "White" : "Black"} resigned — ${result === "white" ? "White" : "Black"} wins`;
+    } else if (isCheckmate) {
       result = turn === "w" ? "black" : "white";
       status = `Checkmate — ${result === "white" ? "White" : "Black"} wins`;
     } else if (isStalemate) {
@@ -107,16 +111,17 @@ export class ChessMatch {
           : [],
       ),
       pgn: this.game.pgn(),
-      canUndo: history.length > 0,
+      canUndo: history.length > 0 && this.resignedBy === null,
     };
   }
 
   legalMovesFrom(square: Square): Move[] {
+    if (this.resignedBy) return [];
     return this.game.moves({ square, verbose: true });
   }
 
   chooseBotMove(level: BotLevel): Move | null {
-    if (this.game.isGameOver()) return null;
+    if (this.game.isGameOver() || this.resignedBy) return null;
 
     const botColor = this.game.turn();
     const maximizing = botColor === "w";
@@ -145,7 +150,7 @@ export class ChessMatch {
   }
 
   move(from: Square, to: Square, promotion?: PromotionPiece): boolean {
-    if (this.game.isGameOver()) return false;
+    if (this.game.isGameOver() || this.resignedBy) return false;
 
     try {
       this.game.move({ from, to, ...(promotion ? { promotion } : {}) });
@@ -156,11 +161,19 @@ export class ChessMatch {
   }
 
   undo(): boolean {
+    if (this.resignedBy) return false;
     return this.game.undo() !== null;
+  }
+
+  resign(color: Color): boolean {
+    if (this.getSnapshot().isGameOver) return false;
+    this.resignedBy = color;
+    return true;
   }
 
   reset(): void {
     this.game.reset();
+    this.resignedBy = null;
   }
 
   private search(depth: number, alpha: number, beta: number): number {
