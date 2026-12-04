@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import type { Move } from 'chess.js';
 import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, RotateCcw, Settings2, Volume2, VolumeX, X } from 'lucide-react';
 import { ChessMatch, type BotLevel, type ChessSnapshot, type PromotionPiece, type Square } from './chess-game';
-import { boardThemes, GameCustomizer, roomThemes, type BoardTheme, type MoveStyle, type RoomTheme } from './components/game-customizer';
+import { boardThemes, GameCustomizer, pieceStyles, roomThemes, type BoardTheme, type MoveStyle, type PieceStyle, type RoomTheme } from './components/game-customizer';
 
 type OpponentMode = 'local' | 'bot';
 
@@ -67,6 +67,7 @@ function App() {
   const [boardTheme, setBoardTheme] = useState<BoardTheme>(() => readPreference('chess-club-board', boardThemes.map(theme => theme.value), 'walnut'));
   const [roomTheme, setRoomTheme] = useState<RoomTheme>(() => readPreference('chess-club-room', roomThemes.map(theme => theme.value), 'wood'));
   const [moveStyle, setMoveStyle] = useState<MoveStyle>(() => readPreference('chess-club-move-style', ['click', 'drag'], 'click'));
+  const [pieceStyle, setPieceStyle] = useState<PieceStyle>(() => readPreference('chess-club-piece-style', pieceStyles.map(style => style.value), 'classic'));
   const [notice, setNotice] = useState('');
   const boardRef = useRef<HTMLDivElement>(null);
   const moveAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -87,10 +88,11 @@ function App() {
       window.localStorage.setItem('chess-club-board', boardTheme);
       window.localStorage.setItem('chess-club-room', roomTheme);
       window.localStorage.setItem('chess-club-move-style', moveStyle);
+      window.localStorage.setItem('chess-club-piece-style', pieceStyle);
     } catch {
       // The choices still work for this session if browser storage is unavailable.
     }
-  }, [boardTheme, moveStyle, roomTheme]);
+  }, [boardTheme, moveStyle, pieceStyle, roomTheme]);
 
   const playTone = useCallback(() => {
     if (!soundOn) return;
@@ -345,7 +347,7 @@ function App() {
   };
 
   return (
-    <div className="club-shell" data-board-theme={boardTheme} data-room-theme={roomTheme} data-move-style={moveStyle}>
+    <div className="club-shell" data-board-theme={boardTheme} data-room-theme={roomTheme} data-move-style={moveStyle} data-piece-style={pieceStyle}>
       <header className="masthead">
         <div className="masthead-inner">
           <div className="brand-lockup" aria-label="Chess Club">
@@ -437,7 +439,8 @@ function App() {
             <div className="game-actions">
               <button type="button" className="action-button undo-button" onClick={undoMove} disabled={!snapshot.canUndo} data-testid="button-undo"><RotateCcw size={15} /><span>Take back</span><kbd>↶</kbd></button>
               <button type="button" className="action-button new-game-button" onClick={() => { setPendingOpponent(null); setNewGamePrompt(true); }} data-testid="button-new-game"><span>New game</span><ChevronRight size={16} /></button>
-              {opponentMode === 'bot' && !snapshot.isGameOver && <button type="button" className="action-button resign-button" onClick={() => setResignPrompt(true)} data-testid="button-resign"><Flag size={15} /><span>Resign</span></button>}
+              <button type="button" className="action-button settings-button" onClick={() => setCustomizerOpen(true)} data-testid="button-game-settings"><Settings2 size={15} /><span>Settings</span></button>
+              {opponentMode === 'bot' && !snapshot.isGameOver && <button type="button" className="action-button resign-button" onClick={() => setResignPrompt(true)} data-testid="button-resign"><Flag size={14} /><span>Resign</span></button>}
             </div>
           </section>
 
@@ -489,13 +492,16 @@ function App() {
         boardTheme={boardTheme}
         roomTheme={roomTheme}
         moveStyle={moveStyle}
+        pieceStyle={pieceStyle}
         onBoardThemeChange={setBoardTheme}
         onRoomThemeChange={setRoomTheme}
         onMoveStyleChange={setMoveStyle}
+        onPieceStyleChange={setPieceStyle}
         onReset={() => {
           setBoardTheme('walnut');
           setRoomTheme('wood');
           setMoveStyle('click');
+          setPieceStyle('classic');
           setNotice('Display settings restored.');
         }}
         onClose={() => setCustomizerOpen(false)}

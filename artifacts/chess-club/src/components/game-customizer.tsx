@@ -1,14 +1,24 @@
 import { Hand, MousePointer2, RotateCcw, X } from "lucide-react";
 
-export type BoardTheme = "walnut" | "classic" | "midnight" | "slate";
+export type BoardTheme = "walnut" | "classic" | "midnight" | "slate" | "ocean" | "forest" | "rose";
 export type RoomTheme = "wood" | "linen" | "sage" | "mist";
 export type MoveStyle = "click" | "drag";
+export type PieceStyle = "classic" | "porcelain" | "outline";
 
 export const boardThemes: { value: BoardTheme; label: string }[] = [
   { value: "walnut", label: "Walnut" },
   { value: "classic", label: "Club green" },
   { value: "midnight", label: "Midnight" },
   { value: "slate", label: "Slate" },
+  { value: "ocean", label: "Ocean" },
+  { value: "forest", label: "Forest" },
+  { value: "rose", label: "Rose" },
+];
+
+export const pieceStyles: { value: PieceStyle; label: string; white: string; black: string }[] = [
+  { value: "classic", label: "Classic", white: "♘", black: "♞" },
+  { value: "porcelain", label: "Porcelain", white: "♘", black: "♞" },
+  { value: "outline", label: "Outline", white: "♘", black: "♞" },
 ];
 
 export const roomThemes: { value: RoomTheme; label: string }[] = [
@@ -22,9 +32,11 @@ interface GameCustomizerProps {
   boardTheme: BoardTheme;
   roomTheme: RoomTheme;
   moveStyle: MoveStyle;
+  pieceStyle: PieceStyle;
   onBoardThemeChange: (theme: BoardTheme) => void;
   onRoomThemeChange: (theme: RoomTheme) => void;
   onMoveStyleChange: (style: MoveStyle) => void;
+  onPieceStyleChange: (style: PieceStyle) => void;
   onReset: () => void;
   onClose: () => void;
 }
@@ -33,9 +45,11 @@ export function GameCustomizer({
   boardTheme,
   roomTheme,
   moveStyle,
+  pieceStyle,
   onBoardThemeChange,
   onRoomThemeChange,
   onMoveStyleChange,
+  onPieceStyleChange,
   onReset,
   onClose,
 }: GameCustomizerProps) {
@@ -84,6 +98,27 @@ export function GameCustomizer({
               >
                 <span className={`room-preview room-preview-${theme.value}`} aria-hidden="true" />
                 <span>{theme.label}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset className="theme-section">
+          <legend>Piece style</legend>
+          <div className="piece-style-grid">
+            {pieceStyles.map(style => (
+              <button
+                key={style.value}
+                type="button"
+                className={`piece-style-choice ${pieceStyle === style.value ? "theme-choice-active" : ""}`}
+                onClick={() => onPieceStyleChange(style.value)}
+                aria-pressed={pieceStyle === style.value}
+                data-testid={`button-piece-style-${style.value}`}
+              >
+                <span className={`piece-style-preview piece-style-preview-${style.value}`} aria-hidden="true">
+                  <i>{style.white}</i><i>{style.black}</i>
+                </span>
+                <span>{style.label}</span>
               </button>
             ))}
           </div>
