@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Move } from 'chess.js';
 import { ArrowDownUp, AudioLines, Check, ChevronRight, Flag, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
-import { ChessMatch, type ChessSnapshot, type PromotionPiece, type Square } from './chess-game';
+import { ChessMatch, type BotLevel, type ChessSnapshot, type PromotionPiece, type Square } from './chess-game';
+
+type OpponentMode = 'local' | 'bot';
+
+const botLevels: { value: BotLevel; label: string; note: string }[] = [
+  { value: 'beginner', label: 'Beginner', note: 'A gentle first challenge' },
+  { value: 'casual', label: 'Casual', note: 'A relaxed club match' },
+  { value: 'club', label: 'Club', note: 'Thinks a few moves ahead' },
+  { value: 'expert', label: 'Expert', note: 'The toughest opponent' },
+];
 
 const pieceGlyphs: Record<string, string> = {
   wk: '♔', wq: '♕', wr: '♖', wb: '♗', wn: '♘', wp: '♙',
@@ -37,10 +46,15 @@ function App() {
   const [legalMoves, setLegalMoves] = useState<Move[]>([]);
   const [promotion, setPromotion] = useState<{ from: Square; to: Square; color: 'w' | 'b' } | null>(null);
   const [flipped, setFlipped] = useState(false);
-  const [soundOn, setSoundOn] = useState(false);
+  const [soundOn, setSoundOn] = useState(true);
+  const [opponentMode, setOpponentMode] = useState<OpponentMode>('local');
+  const [botLevel, setBotLevel] = useState<BotLevel>('casual');
+  const [botThinking, setBotThinking] = useState(false);
   const [newGamePrompt, setNewGamePrompt] = useState(false);
+  const [pendingOpponent, setPendingOpponent] = useState<OpponentMode | null>(null);
   const [notice, setNotice] = useState('');
   const boardRef = useRef<HTMLDivElement>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
   const pieces = useMemo(() => squaresFromFen(snapshot.fen), [snapshot.fen]);
   const legalTargets = useMemo(() => new Set(legalMoves.map(move => move.to)), [legalMoves]);
   const lastMove = snapshot.lastMove;
@@ -54,22 +68,60 @@ function App() {
   const playTone = useCallback(() => {
     if (!soundOn) return;
     try {
-      const audio = new AudioContext();
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
-      oscillator.type = 'sine';
-      oscillator.frequency.value = 520;
-      gain.gain.setValueAtTime(.07, audio.currentTime);
-      gain.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .11);
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start();
-      oscillator.stop(audio.currentTime + .11);
-      oscillator.onended = () => void audio.close();
+      const audio = audioContextRef.current ?? new AudioContext();
+      audioContextRef.current = audio;
+      void audio.resume();
+      const now = audio.currentTime;
+
+      const thump = audio.createOscillator();
+      const thumpGain = audio.createGain();
+      thump.type = 'triangle';
+      thump.frequency.setValueAtTime(175, now);
+      thump.frequency.exponentialRampToValueAtTime(92, now + .085);
+      thumpGain.gain.setValueAtTime(.16, now);
+      thumpGain.gain.exponentialRampToValueAtTime(.001, now + .12);
+      thump.connect(thumpGain);
+      thumpGain.connect(audio.destination);
+      thump.start(now);
+      thump.stop(now + .13);
+
+      const tap = audio.createOscillator();
+      const tapGain = audio.createGain();
+      tap.type = 'sine';
+      tap.frequency.setValueAtTime(720, now);
+      tap.frequency.exponentialRampToValueAtTime(390, now + .025);
+      tapGain.gain.setValueAtTime(.035, now);
+      tapGain.gain.exponentialRampToValueAtTime(.001, now + .035);
+      tap.connect(tapGain);
+      tapGain.connect(audio.destination);
+      tap.start(now);
+      tap.stop(now + .04);
+
+      const noiseBuffer = audio.createBuffer(1, Math.floor(audio.sampleRate * .028), audio.sampleRate);
+      const noise = noiseBuffer.getChannelData(0);
+      noise.forEach((_, index) => {
+        noise[index] = (Math.random() * 2 - 1) * (1 - index / noise.length);
+      });
+      const texture = audio.createBufferSource();
+      const filter = audio.createBiquadFilter();
+      const textureGain = audio.createGain();
+      texture.buffer = noiseBuffer;
+      filter.type = 'lowpass';
+      filter.frequency.value = 1250;
+      textureGain.gain.setValueAtTime(.035, now);
+      textureGain.gain.exponentialRampToValueAtTime(.001, now + .03);
+      texture.connect(filter);
+      filter.connect(textureGain);
+      textureGain.connect(audio.destination);
+      texture.start(now);
     } catch {
       setNotice('Sound is unavailable in this browser.');
     }
   }, [soundOn]);
+
+  useEffect(() => () => {
+    if (audioContextRef.current) void audioContextRef.current.close();
+  }, []);
 
   const commitMove = useCallback((from: Square, to: Square, promoted?: PromotionPiece) => {
     const success = match.move(from, to, promoted);
@@ -88,7 +140,7 @@ function App() {
   }, [match, playTone]);
 
   const onSquareClick = (square: Square) => {
-    if (snapshot.isGameOver || promotion) return;
+    if (snapshot.isGameOver || promotion || (opponentMode === 'bot' && snapshot.turn === 'b')) return;
     if (selected && legalTargets.has(square)) {
       const options = legalMoves.filter(move => move.to === square);
       const promotionMove = options.find(move => move.promotion);
@@ -113,21 +165,47 @@ function App() {
 
   const undoMove = () => {
     setPromotion(null);
-    if (match.undo()) {
+    const undoCount = opponentMode === 'bot' && snapshot.history.at(-1)?.color === 'b' ? 2 : 1;
+    let didUndo = false;
+    for (let index = 0; index < undoCount; index += 1) {
+      if (!match.undo()) break;
+      didUndo = true;
+    }
+    if (didUndo) {
       refresh();
-      setNotice('Last move taken back.');
+      setNotice(opponentMode === 'bot' ? 'Your last turn has been taken back.' : 'Last move taken back.');
     }
   };
 
+  const requestOpponentMode = (nextMode: OpponentMode) => {
+    if (nextMode === opponentMode) return;
+    if (snapshot.history.length === 0) {
+      setOpponentMode(nextMode);
+      setNotice(nextMode === 'bot' ? 'Computer opponent selected.' : 'Two-player mode selected.');
+      return;
+    }
+    setPendingOpponent(nextMode);
+    setNewGamePrompt(true);
+  };
+
   const startNewGame = () => {
+    const nextOpponent = pendingOpponent ?? opponentMode;
+    setOpponentMode(nextOpponent);
     match.reset();
     setSnapshot(match.getSnapshot());
     setSelected(null);
     setLegalMoves([]);
     setPromotion(null);
     setNewGamePrompt(false);
-    setNotice('A fresh game is ready.');
+    setPendingOpponent(null);
+    setBotThinking(false);
+    setNotice(nextOpponent === 'bot' ? 'A fresh game against the computer is ready.' : 'A fresh game is ready.');
     boardRef.current?.focus();
+  };
+
+  const cancelNewGame = () => {
+    setNewGamePrompt(false);
+    setPendingOpponent(null);
   };
 
   useEffect(() => {
@@ -136,15 +214,45 @@ function App() {
       if (event.key === 'Escape') {
         setPromotion(null);
         setNewGamePrompt(false);
+        setPendingOpponent(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [promotion, newGamePrompt]);
 
+  useEffect(() => {
+    if (opponentMode !== 'bot' || snapshot.turn !== 'b' || snapshot.isGameOver || newGamePrompt) {
+      setBotThinking(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBotThinking(true);
+    const timeout = window.setTimeout(() => {
+      if (cancelled) return;
+      const move = match.chooseBotMove(botLevel);
+      if (move && match.move(move.from, move.to, move.promotion as PromotionPiece | undefined)) {
+        setSnapshot(match.getSnapshot());
+        setSelected(null);
+        setLegalMoves([]);
+        playTone();
+        setNotice('');
+      }
+      setBotThinking(false);
+    }, 420);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, [botLevel, match, newGamePrompt, opponentMode, playTone, snapshot.history.length, snapshot.isGameOver, snapshot.turn]);
+
   const rows = flipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
   const files = flipped ? ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a'] : ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-  const currentTitle = snapshot.isGameOver
+  const currentTitle = botThinking
+    ? 'Computer is thinking'
+    : snapshot.isGameOver
     ? snapshot.result === 'draw' ? 'Game drawn' : `${snapshot.result === 'white' ? 'White' : 'Black'} wins`
     : snapshot.inCheck ? `${snapshot.turn === 'w' ? 'White' : 'Black'} is in check` : `${snapshot.turn === 'w' ? 'White' : 'Black'} to move`;
   const moveRows = [];
@@ -158,14 +266,15 @@ function App() {
 
   const playerPanel = (color: 'w' | 'b', top = false) => {
     const active = !snapshot.isGameOver && snapshot.turn === color;
+    const isComputer = color === 'b' && opponentMode === 'bot';
     const captures = color === 'w' ? blackCaptured : whiteCaptured;
     const advantageForPlayer = color === 'w' ? advantage : -advantage;
     return (
       <div className={`player-row ${active ? 'player-active' : ''}`} data-testid={`status-player-${color === 'w' ? 'white' : 'black'}`}>
-        <div className={`player-mark ${color === 'w' ? 'mark-white' : 'mark-black'}`}>{color === 'w' ? 'W' : 'B'}</div>
+        <div className={`player-mark ${color === 'w' ? 'mark-white' : 'mark-black'}`}>{isComputer ? 'C' : color === 'w' ? 'W' : 'B'}</div>
         <div className="player-copy">
-          <div className="player-name">{color === 'w' ? 'White' : 'Black'} <span className="player-side">{top ? 'North side' : 'South side'}</span></div>
-          <div className="player-detail">{active ? 'At the board' : snapshot.isGameOver ? 'Match complete' : 'Waiting their turn'}</div>
+          <div className="player-name">{isComputer ? `Computer · ${botLevels.find(level => level.value === botLevel)?.label}` : opponentMode === 'bot' && color === 'w' ? 'You · White' : color === 'w' ? 'White' : 'Black'} <span className="player-side">{top ? 'North side' : 'South side'}</span></div>
+          <div className="player-detail">{active ? isComputer && botThinking ? 'Choosing a move…' : opponentMode === 'bot' && color === 'w' ? 'Your turn' : 'At the board' : snapshot.isGameOver ? 'Match complete' : 'Waiting their turn'}</div>
         </div>
         {captures.length > 0 && <div className="captured-line" aria-label={`Captured ${captures.map(piece => pieceNames[piece.piece]).join(', ')}`}>
           {captures.map((piece, index) => <span key={`${piece.piece}-${index}`} className={`captured-piece ${piece.color === 'w' ? 'white-piece' : 'black-piece'}`}>{pieceGlyphs[`${piece.color}${piece.piece}`]}</span>)}
@@ -184,7 +293,7 @@ function App() {
             <div className="brand-mark"><span>♞</span></div>
             <div><div className="brand-name">Chess Club</div><div className="brand-caption">A table for two</div></div>
           </div>
-          <div className="club-edition"><span className="edition-dot" /> LOCAL MATCH <span className="edition-divider">/</span> NO CLOCK</div>
+          <div className="club-edition"><span className="edition-dot" /> {opponentMode === 'bot' ? 'COMPUTER MATCH' : 'LOCAL MATCH'} <span className="edition-divider">/</span> NO CLOCK</div>
           <div className="mast-actions">
             <button type="button" className={`icon-control ${soundOn ? 'control-on' : ''}`} onClick={() => setSoundOn(value => !value)} aria-label={soundOn ? 'Mute move sound' : 'Enable move sound'} aria-pressed={soundOn} data-testid="toggle-sound">
               {soundOn ? <Volume2 size={17} /> : <VolumeX size={17} />}<span className="desktop-action-label">Sound</span>
@@ -206,7 +315,7 @@ function App() {
             </div>
             <div className={`match-status ${snapshot.inCheck ? 'status-check' : ''} ${snapshot.isGameOver ? 'status-finished' : ''}`} role="status" data-testid="status-game">
               <span className="status-dot" />
-              <div><strong>{currentTitle}</strong><span>{snapshot.isGameOver ? snapshot.status : `Move ${snapshot.moveNumber} · ${snapshot.status}`}</span></div>
+                <div><strong>{currentTitle}</strong><span>{botThinking ? `${botLevels.find(level => level.value === botLevel)?.label} level · thinking` : snapshot.isGameOver ? snapshot.status : `Move ${snapshot.moveNumber} · ${snapshot.status}`}</span></div>
             </div>
           </div>
 
@@ -224,7 +333,7 @@ function App() {
                   const isLast = lastMove?.from === square || lastMove?.to === square;
                   const isKingInCheck = snapshot.inCheck && piece === `${snapshot.turn}k`;
                   const label = `${file}${rank}${piece ? `, ${piece[0] === 'w' ? 'white' : 'black'} ${pieceNames[piece[1]]}` : ', empty'}${isSelected ? ', selected' : ''}${target ? ', legal move' : ''}`;
-                  return <button type="button" role="gridcell" key={square} className={`board-square ${isLight ? 'light' : 'dark'}${isSelected ? ' selected' : ''}${isLast ? ' last-move' : ''}${isKingInCheck ? ' in-check' : ''}`} onClick={() => onSquareClick(square)} aria-label={label} aria-selected={isSelected} data-testid={`square-${square}`}>
+                  return <button type="button" role="gridcell" key={square} className={`board-square ${isLight ? 'light' : 'dark'}${isSelected ? ' selected' : ''}${isLast ? ' last-move' : ''}${isKingInCheck ? ' in-check' : ''}`} onClick={() => onSquareClick(square)} aria-label={label} aria-selected={isSelected} disabled={opponentMode === 'bot' && snapshot.turn === 'b'} data-testid={`square-${square}`}>
                     {piece && <span className={`piece-glyph ${piece[0] === 'w' ? 'white-piece' : 'black-piece'}`} aria-hidden="true">{pieceGlyphs[piece]}</span>}
                     {target && !piece && <span className="legal-dot" aria-hidden="true" />}
                     {target && piece && <span className="legal-capture" aria-hidden="true" />}
@@ -236,7 +345,7 @@ function App() {
               <div className="file-labels" aria-hidden="true">{files.map(file => <span key={file}>{file}</span>)}</div>
             </div>
             {playerPanel('w')}
-            <div className="board-footnote"><span><span className="footnote-mark" /> FRIENDLY MATCH</span><span>One board. Two players.</span></div>
+            <div className="board-footnote"><span><span className="footnote-mark" /> FRIENDLY MATCH</span><span>{opponentMode === 'bot' ? 'You against the computer.' : 'One board. Two players.'}</span></div>
           </div>
           {notice && <div className="notice-line" role="status" data-testid="status-notice"><Check size={14} />{notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss notice" data-testid="button-dismiss-notice"><X size={14} /></button></div>}
         </section>
@@ -248,12 +357,24 @@ function App() {
               <div className="scorecard-emblem"><span>♜</span></div>
             </div>
             <div className="score-stat"><span>Move count</span><strong data-testid="text-move-number">{snapshot.history.length}</strong></div>
-            <div className="score-stat"><span>Side to move</span><strong className="side-readout"><i className={snapshot.turn === 'w' ? 'white-token' : 'black-token'} />{snapshot.isGameOver ? 'Finished' : snapshot.turn === 'w' ? 'White' : 'Black'}</strong></div>
+            <div className="score-stat"><span>Side to move</span><strong className="side-readout"><i className={snapshot.turn === 'w' ? 'white-token' : 'black-token'} />{snapshot.isGameOver ? 'Finished' : snapshot.turn === 'w' ? opponentMode === 'bot' ? 'You' : 'White' : opponentMode === 'bot' ? 'Computer' : 'Black'}</strong></div>
             <div className="score-stat score-stat-last"><span>Position</span><strong>{snapshot.inCheck ? 'In check' : snapshot.isGameOver ? snapshot.result === 'draw' ? 'Drawn' : 'Decided' : 'In play'}</strong></div>
+            <div className="opponent-controls">
+              <span className="opponent-label">PLAY AGAINST</span>
+              <div className="opponent-switch" role="group" aria-label="Choose an opponent">
+                <button type="button" className={opponentMode === 'local' ? 'opponent-selected' : ''} onClick={() => requestOpponentMode('local')} aria-pressed={opponentMode === 'local'} data-testid="button-opponent-local">A friend</button>
+                <button type="button" className={opponentMode === 'bot' ? 'opponent-selected' : ''} onClick={() => requestOpponentMode('bot')} aria-pressed={opponentMode === 'bot'} data-testid="button-opponent-bot">Computer</button>
+              </div>
+              <label className="bot-level-label" htmlFor="bot-level">Computer level</label>
+              <select id="bot-level" value={botLevel} onChange={event => setBotLevel(event.target.value as BotLevel)} data-testid="select-bot-level">
+                {botLevels.map(level => <option key={level.value} value={level.value}>{level.label}</option>)}
+              </select>
+              <span className="bot-level-note">{botLevels.find(level => level.value === botLevel)?.note}</span>
+            </div>
             <div className="panel-divider" />
             <div className="game-actions">
               <button type="button" className="action-button undo-button" onClick={undoMove} disabled={!snapshot.canUndo} data-testid="button-undo"><RotateCcw size={15} /><span>Take back</span><kbd>↶</kbd></button>
-              <button type="button" className="action-button new-game-button" onClick={() => setNewGamePrompt(true)} data-testid="button-new-game"><span>New game</span><ChevronRight size={16} /></button>
+              <button type="button" className="action-button new-game-button" onClick={() => { setPendingOpponent(null); setNewGamePrompt(true); }} data-testid="button-new-game"><span>New game</span><ChevronRight size={16} /></button>
             </div>
           </section>
 
@@ -287,11 +408,11 @@ function App() {
         </section>
       </div>}
 
-      {newGamePrompt && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setNewGamePrompt(false); }}>
+      {newGamePrompt && <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) cancelNewGame(); }}>
         <section className="choice-dialog new-game-dialog" role="dialog" aria-modal="true" aria-labelledby="new-game-title" data-testid="dialog-new-game">
-          <div className="dialog-emblem"><span>♞</span></div><span className="panel-kicker">BACK TO THE BEGINNING</span><h2 id="new-game-title">Start a new game?</h2>
-          <p>This will clear the current scorecard and set the pieces back in their places.</p>
-          <div className="dialog-actions"><button type="button" className="dialog-cancel" onClick={() => setNewGamePrompt(false)} data-testid="button-cancel-new-game">Keep playing</button><button type="button" className="confirm-new-game" onClick={startNewGame} data-testid="button-confirm-new-game">Start fresh <ChevronRight size={15} /></button></div>
+          <div className="dialog-emblem"><span>♞</span></div><span className="panel-kicker">{pendingOpponent ? 'A NEW KIND OF MATCH' : 'BACK TO THE BEGINNING'}</span><h2 id="new-game-title">{pendingOpponent ? pendingOpponent === 'bot' ? 'Play the computer?' : 'Play a friend?' : 'Start a new game?'}</h2>
+          <p>{pendingOpponent ? 'This starts a fresh game with the selected opponent and clears the current scorecard.' : 'This will clear the current scorecard and set the pieces back in their places.'}</p>
+          <div className="dialog-actions"><button type="button" className="dialog-cancel" onClick={cancelNewGame} data-testid="button-cancel-new-game">Keep playing</button><button type="button" className="confirm-new-game" onClick={startNewGame} data-testid="button-confirm-new-game">{pendingOpponent ? 'Start match' : 'Start fresh'} <ChevronRight size={15} /></button></div>
         </section>
       </div>}
     </div>

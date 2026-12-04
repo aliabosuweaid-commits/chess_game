@@ -2,6 +2,32 @@ import { Chess, type Color, type Move, type PieceSymbol, type Square } from "che
 
 export type { Square };
 export type PromotionPiece = "q" | "r" | "b" | "n";
+export type BotLevel = "beginner" | "casual" | "club" | "expert";
+
+const BOT_DEPTH: Record<BotLevel, number> = {
+  beginner: 1,
+  casual: 2,
+  club: 3,
+  expert: 4,
+};
+
+const BOT_VARIANCE: Record<BotLevel, number> = {
+  beginner: 260,
+  casual: 100,
+  club: 30,
+  expert: 8,
+};
+
+const PIECE_VALUE: Record<PieceSymbol, number> = {
+  p: 100,
+  n: 320,
+  b: 335,
+  r: 500,
+  q: 900,
+  k: 0,
+};
+
+const MATE_SCORE = 100_000;
 
 export interface CapturedPiece {
   color: Color;
@@ -89,6 +115,35 @@ export class ChessMatch {
     return this.game.moves({ square, verbose: true });
   }
 
+  chooseBotMove(level: BotLevel): Move | null {
+    if (this.game.isGameOver()) return null;
+
+    const botColor = this.game.turn();
+    const maximizing = botColor === "w";
+    const depth = BOT_DEPTH[level];
+    const variance = BOT_VARIANCE[level];
+    const moves = this.orderMoves(this.game.moves({ verbose: true }));
+    let bestScore = maximizing ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+    let bestMove: Move | null = null;
+
+    for (const move of moves) {
+      this.playMove(move);
+      const score = this.search(depth - 1, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+      this.game.undo();
+      const adjustedScore = score + (Math.random() - 0.5) * variance;
+
+      if (
+        bestMove === null ||
+        (maximizing ? adjustedScore > bestScore : adjustedScore < bestScore)
+      ) {
+        bestScore = adjustedScore;
+        bestMove = move;
+      }
+    }
+
+    return bestMove;
+  }
+
   move(from: Square, to: Square, promotion?: PromotionPiece): boolean {
     if (this.game.isGameOver()) return false;
 
@@ -106,5 +161,88 @@ export class ChessMatch {
 
   reset(): void {
     this.game.reset();
+  }
+
+  private search(depth: number, alpha: number, beta: number): number {
+    const turn = this.game.turn();
+    if (this.game.isCheckmate()) {
+      return turn === "w" ? -MATE_SCORE - depth : MATE_SCORE + depth;
+    }
+    if (this.game.isDraw()) return 0;
+    if (depth <= 0) return this.evaluatePosition();
+
+    const maximizing = turn === "w";
+    let best = maximizing ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+
+    for (const move of this.orderMoves(this.game.moves({ verbose: true }))) {
+      this.playMove(move);
+      const score = this.search(depth - 1, alpha, beta);
+      this.game.undo();
+
+      if (maximizing) {
+        best = Math.max(best, score);
+        alpha = Math.max(alpha, best);
+      } else {
+        best = Math.min(best, score);
+        beta = Math.min(beta, best);
+      }
+      if (beta <= alpha) break;
+    }
+
+    return best;
+  }
+
+  private evaluatePosition(): number {
+    const board = this.game.board();
+    let score = 0;
+
+    board.forEach((row, rowIndex) => {
+      row.forEach((piece, fileIndex) => {
+        if (!piece) return;
+        const sign = piece.color === "w" ? 1 : -1;
+        const rank = 7 - rowIndex;
+        const centerDistance = Math.abs(fileIndex - 3.5) + Math.abs(rank - 3.5);
+        let value = PIECE_VALUE[piece.type];
+
+        if (piece.type === "p") {
+          value += (piece.color === "w" ? rank : 7 - rank) * 6;
+        } else if (piece.type === "n") {
+          value += (7 - centerDistance) * 8;
+        } else if (piece.type === "b") {
+          value += (7 - centerDistance) * 4;
+        } else if (piece.type === "q") {
+          value += (7 - centerDistance) * 2;
+        }
+
+        score += sign * value;
+      });
+    });
+
+    if (this.game.isCheck()) {
+      score += this.game.turn() === "w" ? -24 : 24;
+    }
+
+    return score;
+  }
+
+  private orderMoves(moves: Move[]): Move[] {
+    return [...moves].sort((left, right) => this.movePriority(right) - this.movePriority(left));
+  }
+
+  private movePriority(move: Move): number {
+    const capture = move.captured
+      ? PIECE_VALUE[move.captured] * 10 - PIECE_VALUE[move.piece]
+      : 0;
+    const promotion = move.promotion ? PIECE_VALUE[move.promotion] : 0;
+    const check = move.san.includes("+") ? 30 : 0;
+    return capture + promotion + check;
+  }
+
+  private playMove(move: Move): void {
+    this.game.move({
+      from: move.from,
+      to: move.to,
+      ...(move.promotion ? { promotion: move.promotion } : {}),
+    });
   }
 }
