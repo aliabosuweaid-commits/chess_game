@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Chess Club"
+description = "A polished, playable chess game for two people sharing one device, with legal move enforcement, game status, and match controls."
+version = "1.0.0"
+id = "artifacts/chess-club"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18713
+
+[services.development]
+run = "pnpm --filter @workspace/chess-club run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/chess-club", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/chess-club/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18713"
+BASE_PATH = "/"
